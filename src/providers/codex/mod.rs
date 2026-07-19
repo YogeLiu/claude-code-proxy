@@ -7,6 +7,7 @@ pub mod count_tokens;
 pub(crate) mod events;
 pub mod images;
 pub mod native;
+pub mod rate_limits;
 pub mod request_summary;
 pub mod search;
 pub mod transcription;
@@ -1003,6 +1004,7 @@ fn translate_live_stream_payload(
     payload: &serde_json::Value,
     traffic: Option<&crate::traffic::TrafficCapture>,
 ) -> Result<(Vec<u8>, bool), String> {
+    rate_limits::record_event(payload);
     let chunk = translator.accept(payload, traffic)?;
     let terminal = events::event_is_terminal(payload) || translator.is_finished();
     Ok((chunk, terminal))

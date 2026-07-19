@@ -340,6 +340,10 @@ pub(crate) fn reduce_upstream_bytes_with_policy(
         event_count += 1;
         last_event_type = Some(t.clone());
 
+        if t == "codex.rate_limits" {
+            crate::providers::codex::rate_limits::record_event(&p);
+        }
+
         if _saw_terminal {
             let message = if t == "response.completed"
                 || t == "response.incomplete"
