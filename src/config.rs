@@ -59,6 +59,8 @@ struct CodexConfig {
     pub user_agent: Option<String>,
     #[serde(rename = "previousResponseId")]
     pub previous_response_id: Option<bool>,
+    #[serde(rename = "fullLane")]
+    pub full_lane: Option<bool>,
     #[serde(rename = "serverCompaction")]
     pub server_compaction: Option<bool>,
     #[serde(rename = "responsesApi")]
@@ -262,6 +264,9 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
     if env.contains_key("CCP_CODEX_RESPONSES_API") {
         out.push("codex.responsesApi (env)".to_string());
     }
+    if env.contains_key("CCP_CODEX_FULL_LANE") {
+        out.push("codex.fullLane (env)".to_string());
+    }
     if env.contains_key("CCP_CODEX_IMAGES_API") {
         out.push("codex.imagesApi (env)".to_string());
     }
@@ -360,6 +365,9 @@ pub fn config_override_summary_lines(cfg: &LoadedConfig) -> Vec<String> {
             }
         }
         if let Some(codex) = file_cfg.codex {
+            if let Some(enabled) = codex.full_lane {
+                out.push(format!("codex.fullLane: {enabled}"));
+            }
             if codex
                 .reasoning_summary
                 .is_some_and(|value| !value.is_empty())
@@ -707,6 +715,14 @@ pub fn codex_previous_response_id() -> bool {
     false
 }
 
+fn parse_bool_override(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn codex_server_compaction() -> bool {
     let env: HashMap<_, _> = std::env::vars().collect();
     if let Some(raw) = env.get("CCP_CODEX_SERVER_COMPACTION") {
@@ -812,6 +828,23 @@ pub fn codex_effort() -> Option<String> {
         return codex.effort;
     }
     None
+}
+
+pub fn codex_full_lane() -> bool {
+    let env: HashMap<_, _> = std::env::vars().collect();
+    if let Some(enabled) = env
+        .get("CCP_CODEX_FULL_LANE")
+        .and_then(|raw| parse_bool_override(raw))
+    {
+        return enabled;
+    }
+    let config_dir = paths::config_dir();
+    if let Some(file) = read_file_config(&config_dir)
+        && let Some(codex) = file.codex
+    {
+        return codex.full_lane.unwrap_or(false);
+    }
+    false
 }
 
 pub fn codex_reasoning_summary() -> Option<String> {
@@ -1006,6 +1039,7 @@ mod tests {
             std::env::remove_var("CCP_LOG_VERBOSE");
             std::env::remove_var("CCP_LOG_STDERR");
             std::env::remove_var("CCP_CODEX_REASONING_SUMMARY");
+            std::env::remove_var("CCP_CODEX_FULL_LANE");
             std::env::remove_var("CCP_CODEX_SERVER_COMPACTION");
             std::env::remove_var("CCP_CODEX_RESPONSES_API");
             std::env::remove_var("CCP_CODEX_IMAGES_API");
@@ -1059,6 +1093,35 @@ mod tests {
         let env = config_env(&config);
 
         assert_eq!(load_config_for_env(&env).bind_address, "127.0.0.1");
+    }
+
+    #[test]
+    fn codex_full_lane_defaults_off_reads_config_and_env_takes_precedence() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        clear_env();
+        let config = tempfile::TempDir::new().unwrap();
+        let _config_env = EnvGuard::set("CCP_CONFIG_DIR", config.path());
+
+        assert!(!codex_full_lane());
+
+        std::fs::write(
+            config.path().join("config.json"),
+            r#"{"codex":{"fullLane":true}}"#,
+        )
+        .unwrap();
+        assert!(codex_full_lane());
+
+        for value in ["0", "false", "FALSE", "no", "off", " off "] {
+            let _env = EnvGuard::set("CCP_CODEX_FULL_LANE", value);
+            assert!(!codex_full_lane(), "{value:?}");
+        }
+        for value in ["1", "true", "TRUE", "yes", "on", " on "] {
+            let _env = EnvGuard::set("CCP_CODEX_FULL_LANE", value);
+            assert!(codex_full_lane(), "{value:?}");
+        }
+
+        let _invalid_env = EnvGuard::set("CCP_CODEX_FULL_LANE", "invalid");
+        assert!(codex_full_lane(), "invalid env falls back to file config");
     }
 
     #[test]

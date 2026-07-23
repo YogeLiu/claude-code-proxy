@@ -30,6 +30,14 @@ Use `claude-code-proxy models` as the current catalog. Model access depends on y
 
 Append `-fast` to any registered Codex model to request `service_tier: "priority"`. For example, `gpt-5.6-sol-fast` selects `gpt-5.6-sol` with fast service. `CCP_CODEX_SERVICE_TIER` or `codex.serviceTier` takes precedence.
 
+GPT-5.6 Luna, Sol, and Terra use the Responses Lite lane by default. That lane
+requires serialized function tools. Set `CCP_CODEX_FULL_LANE=1` or
+`codex.fullLane: true` to route Sol and Terra through the full Responses lane,
+where parallel tool calls are supported. Luna remains on Responses Lite because
+the ChatGPT OAuth full lane currently returns a model-not-found error for it.
+This setting changes request routing only; it does not lower reasoning effort or
+remove Claude Code's own Auto Mode classifier requests.
+
 ## Reasoning
 
 Claude Code's `/effort` value maps to Codex `reasoning.effort`: `low`, `medium`, `high`, `xhigh`, or `max`. A proxy override can also force `none`.
