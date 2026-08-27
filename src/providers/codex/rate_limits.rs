@@ -72,7 +72,7 @@ fn persist(path: &Path, snapshot: &Value) {
     }
     if let Ok(bytes) = serde_json::to_vec(snapshot) {
         // Best-effort: a failed write must never break request handling.
-        let _ = std::fs::write(&path, bytes);
+        let _ = std::fs::write(path, bytes);
     }
 }
 
