@@ -1036,6 +1036,62 @@ async fn smoke_codex_http_messages_uses_mock_upstream() {
 
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
+async fn smoke_codex_full_lane_enables_parallel_tools_for_terra() {
+    let _guard = env_lock();
+    let config = TempDir::new().unwrap();
+    write_auth(config.path(), "codex");
+
+    let captured = Arc::new(Mutex::new(None));
+    let upstream = spawn_http_upstream({
+        let captured = captured.clone();
+        move |body: Value| {
+            let _ = captured.lock().map(|mut guard| *guard = Some(body));
+            concat!(
+                "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_up\"}}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"full lane ok\"}\n\n",
+                "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\"}}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            )
+            .as_bytes()
+            .to_vec()
+        }
+    })
+    .await;
+
+    let _config_env = EnvGuard::set("CCP_CONFIG_DIR", config.path());
+    let _base_url_env = EnvGuard::set("CCP_CODEX_BASE_URL", &upstream);
+    let _transport_env = EnvGuard::set("CCP_CODEX_TRANSPORT", "http");
+    let _full_lane_env = EnvGuard::set("CCP_CODEX_FULL_LANE", " yes ");
+    let response = call_messages_body(json!({
+        "model": "gpt-5.6-terra",
+        "max_tokens": 64,
+        "messages": [{"role":"user","content":"read two files"}],
+        "tools": [{
+            "name": "Read",
+            "description": "Read a file",
+            "input_schema": {
+                "type": "object",
+                "properties": {"file_path": {"type": "string"}},
+                "required": ["file_path"]
+            }
+        }]
+    }))
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = captured.lock().unwrap().clone().unwrap();
+    assert_eq!(sent["model"], "gpt-5.6-terra");
+    assert_eq!(sent["parallel_tool_calls"], true);
+    assert!(sent.get("client_metadata").is_none());
+    assert!(
+        sent["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
+    );
+}
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
 async fn smoke_codex_native_responses_preserves_parallel_tool_calls() {
     let _guard = env_lock();
     let config = TempDir::new().unwrap();
