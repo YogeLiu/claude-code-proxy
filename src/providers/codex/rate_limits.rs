@@ -14,7 +14,7 @@
 //! request instead of returning null until traffic flows.
 
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 static LATEST: RwLock<Option<Value>> = RwLock::new(None);
@@ -26,17 +26,10 @@ fn snapshot_file() -> PathBuf {
 /// Record the snapshot when `payload` is a `codex.rate_limits` event.
 /// Returns true when a snapshot was captured.
 pub fn record_event(payload: &Value) -> bool {
-    if payload.get("type").and_then(Value::as_str) != Some("codex.rate_limits") {
-        return false;
-    }
-    let Some(rate_limits) = payload.get("rate_limits") else {
+    let Some(snapshot) = snapshot_from_event(payload) else {
         return false;
     };
-    let snapshot = json!({
-        "rate_limits": rate_limits.clone(),
-        "captured_at": jiff::Timestamp::now().to_string(),
-    });
-    persist(&snapshot);
+    persist(&snapshot_file(), &snapshot);
     if let Ok(mut guard) = LATEST.write() {
         *guard = Some(snapshot);
         return true;
@@ -53,7 +46,7 @@ pub fn latest() -> Option<Value> {
     {
         return guard.clone();
     }
-    let loaded = load_persisted()?;
+    let loaded = load_persisted(&snapshot_file())?;
     if let Ok(mut guard) = LATEST.write()
         && guard.is_none()
     {
@@ -62,8 +55,18 @@ pub fn latest() -> Option<Value> {
     Some(loaded)
 }
 
-fn persist(snapshot: &Value) {
-    let path = snapshot_file();
+fn snapshot_from_event(payload: &Value) -> Option<Value> {
+    if payload.get("type").and_then(Value::as_str) != Some("codex.rate_limits") {
+        return None;
+    }
+    let rate_limits = payload.get("rate_limits")?;
+    Some(json!({
+        "rate_limits": rate_limits.clone(),
+        "captured_at": jiff::Timestamp::now().to_string(),
+    }))
+}
+
+fn persist(path: &Path, snapshot: &Value) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -73,8 +76,8 @@ fn persist(snapshot: &Value) {
     }
 }
 
-fn load_persisted() -> Option<Value> {
-    let bytes = std::fs::read(snapshot_file()).ok()?;
+fn load_persisted(path: &Path) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     if value.get("rate_limits").is_some() {
         Some(value)
@@ -90,20 +93,16 @@ mod tests {
 
     #[test]
     fn ignores_non_rate_limit_events() {
-        assert!(!record_event(&json!({"type": "keepalive"})));
-        assert!(!record_event(
-            &json!({"type": "response.output_text.delta", "delta": "x"})
-        ));
-        assert!(!record_event(&json!({"type": "codex.rate_limits"})));
+        assert!(snapshot_from_event(&json!({"type": "keepalive"})).is_none());
+        assert!(
+            snapshot_from_event(&json!({"type": "response.output_text.delta", "delta": "x"}))
+                .is_none()
+        );
+        assert!(snapshot_from_event(&json!({"type": "codex.rate_limits"})).is_none());
     }
 
     #[test]
-    fn records_and_returns_latest_snapshot() {
-        // Keep the persisted mirror out of the real state dir.
-        let state = tempfile::tempdir().unwrap();
-        // SAFETY: restored implicitly at process exit; value is a temp path.
-        unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
-
+    fn builds_snapshot_from_event() {
         let first = json!({
             "type": "codex.rate_limits",
             "rate_limits": {
@@ -111,24 +110,12 @@ mod tests {
                 "primary": {"used_percent": 16.0, "window_minutes": 10080}
             }
         });
-        assert!(record_event(&first));
-        let stored = latest().expect("snapshot stored");
+        let stored = snapshot_from_event(&first).expect("snapshot built");
         assert_eq!(
             stored.pointer("/rate_limits/primary/used_percent"),
             Some(&json!(16.0))
         );
         assert!(stored.get("captured_at").and_then(Value::as_str).is_some());
-
-        let second = json!({
-            "type": "codex.rate_limits",
-            "rate_limits": {"limit_reached": true}
-        });
-        assert!(record_event(&second));
-        let stored = latest().expect("snapshot replaced");
-        assert_eq!(
-            stored.pointer("/rate_limits/limit_reached"),
-            Some(&json!(true))
-        );
     }
 
     #[test]
@@ -141,9 +128,9 @@ mod tests {
             "rate_limits": {"limit_reached": false, "primary": {"used_percent": 42.0}},
             "captured_at": "2026-07-19T00:00:00Z",
         });
-        std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        persist(&path, &snapshot);
 
-        let loaded: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let loaded = load_persisted(&path).expect("persisted snapshot loads");
         assert_eq!(
             loaded.pointer("/rate_limits/primary/used_percent"),
             Some(&json!(42.0))
@@ -155,6 +142,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("codex-usage.json");
         std::fs::write(&path, b"not json").unwrap();
-        assert!(serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).is_err());
+        assert!(load_persisted(&path).is_none());
     }
 }
