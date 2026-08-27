@@ -8,20 +8,15 @@
 //! change, so the `rate_limits` object is stored and served verbatim
 //! rather than being re-modeled field by field.
 //!
-//! The snapshot is also mirrored to a small file under the state dir so it
-//! survives a proxy restart: quota does not change across a restart, so a
-//! freshly started proxy can answer `GET /usage` before its first upstream
-//! request instead of returning null until traffic flows.
+//! Snapshots intentionally remain process-local. Persisting them would let
+//! stale data (or synthetic events from tests) look like the signed-in
+//! account's current quota after a restart. A freshly started proxy therefore
+//! returns null until its first upstream rate-limit event arrives.
 
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 static LATEST: RwLock<Option<Value>> = RwLock::new(None);
-
-fn snapshot_file() -> PathBuf {
-    crate::paths::state_dir().join("codex-usage.json")
-}
 
 /// Record the snapshot when `payload` is a `codex.rate_limits` event.
 /// Returns true when a snapshot was captured.
@@ -29,7 +24,6 @@ pub fn record_event(payload: &Value) -> bool {
     let Some(snapshot) = snapshot_from_event(payload) else {
         return false;
     };
-    persist(&snapshot_file(), &snapshot);
     if let Ok(mut guard) = LATEST.write() {
         *guard = Some(snapshot);
         return true;
@@ -37,22 +31,10 @@ pub fn record_event(payload: &Value) -> bool {
     false
 }
 
-/// The most recent snapshot, or None when neither this process nor a prior
-/// run has produced one. A cold process reads the persisted file once and
-/// promotes it into memory so later reads stay in-process.
+/// The most recent snapshot produced by this process, or None before the
+/// first upstream rate-limit event arrives.
 pub fn latest() -> Option<Value> {
-    if let Ok(guard) = LATEST.read()
-        && guard.is_some()
-    {
-        return guard.clone();
-    }
-    let loaded = load_persisted(&snapshot_file())?;
-    if let Ok(mut guard) = LATEST.write()
-        && guard.is_none()
-    {
-        *guard = Some(loaded.clone());
-    }
-    Some(loaded)
+    LATEST.read().ok()?.clone()
 }
 
 fn snapshot_from_event(payload: &Value) -> Option<Value> {
@@ -64,26 +46,6 @@ fn snapshot_from_event(payload: &Value) -> Option<Value> {
         "rate_limits": rate_limits.clone(),
         "captured_at": jiff::Timestamp::now().to_string(),
     }))
-}
-
-fn persist(path: &Path, snapshot: &Value) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = serde_json::to_vec(snapshot) {
-        // Best-effort: a failed write must never break request handling.
-        let _ = std::fs::write(path, bytes);
-    }
-}
-
-fn load_persisted(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
-    if value.get("rate_limits").is_some() {
-        Some(value)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -116,32 +78,5 @@ mod tests {
             Some(&json!(16.0))
         );
         assert!(stored.get("captured_at").and_then(Value::as_str).is_some());
-    }
-
-    #[test]
-    fn persisted_snapshot_loads_on_cold_state() {
-        // Isolated state dir so the load path is exercised without touching
-        // the real one or the shared in-memory LATEST.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("codex-usage.json");
-        let snapshot = json!({
-            "rate_limits": {"limit_reached": false, "primary": {"used_percent": 42.0}},
-            "captured_at": "2026-07-19T00:00:00Z",
-        });
-        persist(&path, &snapshot);
-
-        let loaded = load_persisted(&path).expect("persisted snapshot loads");
-        assert_eq!(
-            loaded.pointer("/rate_limits/primary/used_percent"),
-            Some(&json!(42.0))
-        );
-    }
-
-    #[test]
-    fn load_persisted_rejects_malformed_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("codex-usage.json");
-        std::fs::write(&path, b"not json").unwrap();
-        assert!(load_persisted(&path).is_none());
     }
 }
